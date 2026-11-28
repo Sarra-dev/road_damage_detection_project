@@ -1,0 +1,12 @@
+line-length = 130
+target-version = "py311"
+extend-exclude = ["kaggle_runs", "runs", "mlruns"]
+
+[lint]
+select = ["E", "F", "I"]
+ignore = ["E402"]   # scripts import after setup code on purpose
+
+[lint.per-file-ignores]
+# existing pipeline files are DVC dependencies: not reformatted so dvc.lock stays valid
+"src/validate_data.py" = ["E741", "I001"]
+"src/download_data.py" = ["E402", "I001"]

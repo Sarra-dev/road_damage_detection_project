@@ -1,0 +1,7 @@
+# Light dependencies for lint, unit tests and the MLflow comparison (no torch / ultralytics)
+pandas
+pyyaml
+mlflow==3.17.2
+matplotlib
+pytest
+ruff

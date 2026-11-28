@@ -9,4 +9,4 @@ __pycache__/
 mlruns/
 runs/
 kaggle_runs/
-mlflow_smoke.db
+mlflow_smoke.dbdata/raw/rdd2022.zip

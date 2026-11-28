@@ -1,0 +1,37 @@
+# docker compose up -d mlflow                      -> MLflow UI on http://localhost:5000
+# docker compose --profile tools run --rm compare  -> log baseline + new run, then compare them
+services:
+  mlflow:
+    build: .
+    image: road-damage-tools
+    command: >
+      mlflow server --host 0.0.0.0 --port 5001
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --serve-artifacts --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow,mlflow:*,localhost:*,127.0.0.1:*
+    ports:
+      - "5001:5000"
+    volumes:
+      - mlflow-data:/mlflow
+
+  compare:
+    build: .
+    image: road-damage-tools
+    profiles: ["tools"]
+    depends_on:
+      - mlflow
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5001
+    volumes:
+      - ./kaggle_runs:/app/kaggle_runs:ro
+    command: ["sh", "scripts/run_comparison.sh"]
+
+  # TODO (Ines): add the FastAPI service here once the API exists, e.g.
+  # api:
+  #   build: ./api
+  #   ports: ["8000:8000"]
+  #   environment:
+  #     MLFLOW_TRACKING_URI: http://mlflow:5000
+
+volumes:
+  mlflow-data:
