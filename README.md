@@ -23,7 +23,8 @@ A YOLOv8 object detection model locates and classifies **cracks and potholes** i
 - ✅ **Data:** RDD2022 (Czech + India) downloaded, validated and versioned with DVC
 - ✅ **Baseline:** YOLOv8s trained on a Kaggle T4 GPU: **mAP50 0.364 · mAP50-95 0.161** on the test split
 - ✅ **Tracking:** MLflow logs params, training curves, per-class metrics and weights
-- ✅ **Evaluation:** results per split, country and class, plus run comparison logged in MLflow (baseline vs experiments)
+- ✅ **Evaluation:** results per split, country and class, plus run comparison logged in MLflow (baseline vs experiments, with the run-to-run seed noise measured)
+- ✅ **Experiments:** exp3, exp4 (960 px) and exp5 (YOLO11s) all rejected against the baseline; exp6 (YOLO26s) is prepared
 - ✅ **Docker:** tooling image + `docker-compose.yml` (MLflow server and run comparison)
 - ✅ **CI/CD:** GitHub Actions (lint, unit tests, Docker build, image published to GHCR on `main`)
 - ⏳ **Next:** FastAPI backend, React frontend, API container in `docker-compose.yml`, data-drift monitoring
@@ -64,12 +65,15 @@ road_damage_detection_project/
 ├── params.exp1.yaml          # experiment: rare-class oversampling
 ├── params.exp2.yaml          # experiment: YOLOv8m
 ├── params.exp3.yaml          # experiment: longer training, cosine LR
+├── params.exp5_yolo11s.yaml  # experiment: YOLO11s (baseline setup, only the model changes)
+├── params.exp6_yolo26s.yaml  # experiment: YOLO26s (baseline setup, only the model changes)
+├── params.baseline_seed1.yaml# baseline with another seed: measures the run-to-run noise
 ├── metrics.json              # metrics of the last training run
 ├── requirements.txt          # full dependencies (training, evaluation)
 └── requirements-ci.txt       # light dependencies (lint, tests, comparison)
 ```
 
-Experiment 4 (960 px) is defined as a preset in the Kaggle notebook (`EXPERIMENT = "exp4_imgsz960"`); its parameters are saved in its results zip as `params.run.yaml`.
+Experiment 4 (960 px) is defined as a preset in the Kaggle notebook (`EXPERIMENT = "exp4_imgsz960"`); the notebook also has the presets of exp5, exp6 and `baseline_seed1`. The parameters of every run are saved in its results zip as `params.run.yaml`.
 
 ---
 
@@ -182,18 +186,28 @@ Training runs on Kaggle, so each run comes back as a `results_<EXPERIMENT>.zip` 
 python src/log_kaggle_run.py kaggle_runs/baseline --name baseline_yolov8s --tag selected=v1
 python src/log_kaggle_run.py kaggle_runs/exp4_imgsz960 --name exp4_imgsz960
 
-# log the comparison (or run both steps at once: sh scripts/run_comparison.sh)
+# log the comparison (or run all steps at once: sh scripts/run_comparison.sh)
 python src/compare_runs_mlflow.py kaggle_runs/baseline kaggle_runs/exp4_imgsz960 \
     --baseline-name baseline_yolov8s --new-name exp4_imgsz960
+
+# recommended: add a rerun of the baseline with another seed to measure the noise
+sh scripts/run_comparison.sh kaggle_runs/baseline kaggle_runs/exp5_yolo11s exp5_yolo11s kaggle_runs/baseline_seed1
 ```
 
 `compare_runs_mlflow.py` creates one run named `compare_<new>_vs_<baseline>` with:
 
 - metrics `baseline/…`, `new/…` and `delta/…` per split (`valid`, `test`), country and class
 - the decision (`decision/<split>/keep_new`) and a tag `decision` on the new run (`rejected_vs_baseline` or `keep_new`)
+- with `--noise-dir`: the seed noise per class (`noise/…`), a second verdict (tag `decision_noise_aware`: `reject`, `keep_new` or `inconclusive`) and `comparison_noise_<split>.md`
 - artifacts in `comparison/`: `comparison_<split>.csv`, `comparison_<split>.md`, bar charts and training curves
 
-**Decision rule** (fixed in advance): a new run is kept only if overall mAP50-95 rises, transverse mAP50 rises, and no class loses more than 0.03 mAP50, all on the test split.
+**Decision rules** (test split):
+
+1. *Original rule:* a new run is kept only if overall mAP50-95 rises, transverse mAP50 rises, and no class loses more than 0.03 mAP50.
+2. *Noise-aware rule:* the same model trained with another seed (`baseline_seed1`) moves overall mAP50 by about 0.004 but single classes by up to 0.03, so the original rule can reject a plain rerun of the baseline (it does: transverse -0.031). The noise-aware rule therefore
+   - **rejects** if overall mAP50-95 drops by more than max(seed noise, 0.01), or if a class with at least 100 test boxes loses more mAP50 than max(0.03, its seed noise);
+   - **keeps** if overall mAP50-95 rises by more than that threshold and no class regresses;
+   - otherwise reports **inconclusive** (keep the baseline unless the new run has another advantage, such as speed).
 
 To look at it in the MLflow UI: open the experiment, tick the two runs and click **Compare** (parameters, metrics, parallel-coordinates plot), then open the comparison run, **Artifacts → comparison**.
 
@@ -208,9 +222,11 @@ To look at it in the MLflow UI: open the experiment, tick the two runs and click
 
 | Run | Setup | mAP50 | mAP50-95 | Decision |
 | :--- | :--- | :---: | :---: | :---: |
-| **Baseline** (kept) | YOLOv8s · 50 epochs · 640 px | **0.364** | **0.161** | kept |
+| **Baseline** (kept) | YOLOv8s · 50 epochs · 640 px · seed 42 | **0.364** | **0.161** | kept |
+| Baseline, seed 1 | same setup, `seed=1` | 0.368 | 0.161 | noise reference |
 | Experiment 3 | YOLOv8m · 80 epochs + early stopping · cosine LR · transverse ×3 | 0.335 | 0.147 | rejected |
 | Experiment 4 | YOLOv8s · 50 epochs · **960 px** · batch 8 | 0.340 | 0.143 | rejected |
+| Experiment 5 | **YOLO11s** · 50 epochs · 640 px (only the model changes) | 0.338 | 0.152 | rejected |
 
 **mAP50 per class (baseline):** longitudinal 0.33 · transverse 0.16 · alligator 0.59 · pothole 0.37
 
@@ -224,13 +240,33 @@ To look at it in the MLflow UI: open the experiment, tick the two runs and click
 | alligator_crack | 0.590 | 0.577 | -0.013 | 0.271 | 0.261 | -0.010 |
 | pothole | 0.374 | 0.314 | -0.060 | 0.181 | 0.148 | -0.033 |
 
-All three parts of the decision rule fail (overall mAP50-95 down, transverse mAP50 down, pothole loses 0.060 > 0.03), so **the baseline is kept**. The validation split gives the same picture. Per country, Czech improves slightly (mAP50 +0.024) while India drops (-0.030); India holds most of the test boxes (723 of 953), so it drives the overall score.
+All three parts of the decision rule fail (overall mAP50-95 down, transverse mAP50 down, pothole loses 0.060 > 0.03), so **the baseline is kept**. The validation split gives the same picture. Per country, Czech improves slightly (mAP50 +0.024) while India drops (-0.030); India holds most of the test boxes (723 of 953), so it drives the overall score. These country-level differences were not compared with the seed noise.
 
 ![Baseline vs exp4 on the test split](docs/images/compare_test_bars.png)
 
 ![Validation curves of the two runs](docs/images/compare_training_curves.png)
 
-Both runs were still improving at epoch 50, and the higher resolution did not help the thin-crack classes (transverse cracks lost mAP50-95), so the next levers are not image size alone.
+Both runs were still improving at epoch 50.
+
+### Seed noise and experiment 5 (YOLO11s)
+
+`baseline_seed1` is the baseline retrained with another seed. Its difference to the baseline is the noise that any other run has to beat (test split, absolute differences):
+
+| Metric | Seed noise | exp4 vs baseline | exp5 vs baseline |
+| :--- | :---: | :---: | :---: |
+| overall mAP50 | 0.004 | -0.024 | -0.026 |
+| overall mAP50-95 | 0.000 | -0.019 | -0.010 |
+| pothole mAP50 | 0.013 | -0.060 | -0.046 |
+| transverse mAP50 | 0.031 | -0.007 | -0.038 |
+| alligator mAP50 | 0.027 | -0.013 | +0.006 |
+
+- The **overall losses are real**: exp4 and exp5 lose 5 to 8 times more mAP50 than the seed noise, on the test and on the validation split. exp5's overall mAP50-95 gap (-0.010 on test, -0.011 on validation) is small but consistent.
+- **Pothole is the one class-level loss that survives the noise** (both runs, both splits). Potholes only exist in the Indian data.
+- **Transverse and alligator differences are inside the noise** (transverse has 58 test boxes, 7 of them in India), so no conclusion is drawn on them.
+- Noise-aware verdicts: exp4 **reject** (overall mAP50-95 below -0.01), exp5 **reject** (pothole). exp5's overall gap is just under the 0.01 threshold, so its rejection rests on pothole.
+- The noise is estimated from two baseline runs only; a third seed would make it more reliable.
+
+![exp5 vs baseline, with seed noise](docs/images/compare_test_bars_exp5.png)
 
 ---
 
@@ -252,6 +288,7 @@ docker compose down                               # stop (add -v to also delete 
 
 - The `compare` service reads the Kaggle results from `./kaggle_runs` (mounted read-only) and ends with the verdict, e.g. `Verdict: keep the baseline (baseline_yolov8s)`.
 - If port 5000 is already used on your machine (for example by a local `mlflow ui`), change only the **host** side of the mapping to `"5001:5000"` in `docker-compose.yml`.
+- To compare another run, override the command: `docker compose --profile tools run --rm compare sh scripts/run_comparison.sh kaggle_runs/baseline kaggle_runs/exp5_yolo11s exp5_yolo11s kaggle_runs/baseline_seed1`.
 - The API and frontend services will be added to `docker-compose.yml` when they exist.
 
 ---
@@ -273,7 +310,7 @@ ruff check src tests
 pytest -q
 ```
 
-The tests cover the rare-class oversampling (`data_utils.py`) and the decision rule used to compare runs (`compare_logic.py`).
+The tests cover the rare-class oversampling (`data_utils.py`) and both decision rules used to compare runs (`compare_logic.py`).
 
 <!-- TODO: add a screenshot of a green run in the Actions tab, then remove this comment
 ![GitHub Actions run](docs/images/ci_green.png)

@@ -64,3 +64,71 @@ def to_markdown(cmp_table: pd.DataFrame, decision: dict, baseline: str, new: str
     verdict = f"keep {new}" if decision["keep_new"] else f"keep the baseline ({baseline})"
     lines += ["", f"**Verdict: {verdict}.**", ""]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Noise-aware comparison
+# Re-training the SAME model with another seed changes the scores a little (a lot for small classes).
+# A run of the baseline with a different seed measures that noise, so a difference is only called
+# real if it is larger than the noise.
+# ---------------------------------------------------------------------------
+MIN_OVERALL_MARGIN = 0.01   # overall mAP50-95 must move by more than this (and by more than the noise)
+MIN_CLASS_BOXES = 100       # classes with fewer test boxes are reported but not judged
+
+
+def noise_levels(baseline: pd.DataFrame, rerun: pd.DataFrame) -> pd.DataFrame:
+    """Absolute difference between the baseline and a rerun of it with another seed."""
+    out = pd.DataFrame(index=baseline.index)
+    for m in METRICS:
+        out[f"noise_{m}"] = (rerun[m].reindex(baseline.index) - baseline[m]).abs()
+    return out
+
+
+def decide_with_noise(cmp_table: pd.DataFrame, noise: pd.DataFrame) -> dict:
+    """Verdict that takes the seed noise into account (group 'all' rows):
+    reject       overall mAP50-95 is lower by more than the threshold, or a judged class loses
+                 more mAP50 than max(0.03, its noise);
+    keep_new     overall mAP50-95 is higher by more than the threshold and no judged class regresses;
+    inconclusive nothing beyond the noise: keep the baseline unless the new run has another advantage.
+    The overall threshold is max(overall noise, 0.01). Classes under 100 boxes are not judged."""
+    t = cmp_table.xs("all", level="group")
+    n = noise.xs("all", level="group")
+    threshold = max(float(n.loc["ALL", "noise_mAP50-95"]), MIN_OVERALL_MARGIN)
+    overall = float(t.loc["ALL", "delta_mAP50-95"])
+    classes = []
+    for cls in t.index.drop("ALL"):
+        boxes = int(t.loc[cls, "boxes"])
+        delta = float(t.loc[cls, "delta_mAP50"])
+        tolerance = max(MAX_CLASS_DROP, float(n.loc[cls, "noise_mAP50"]))
+        judged = boxes >= MIN_CLASS_BOXES
+        classes.append({"class": cls, "boxes": boxes, "delta_mAP50": delta, "tolerance": tolerance,
+                        "judged": judged, "regressed": judged and delta < -tolerance})
+    regressed = [c["class"] for c in classes if c["regressed"]]
+    if overall < -threshold:
+        verdict, reason = "reject", f"overall mAP50-95 {overall:+.3f} is below -{threshold:.3f}"
+    elif regressed:
+        verdict, reason = "reject", "class(es) lost more than the tolerance: " + ", ".join(regressed)
+    elif overall > threshold:
+        verdict, reason = "keep_new", f"overall mAP50-95 {overall:+.3f} is above +{threshold:.3f}, no class regresses"
+    else:
+        verdict, reason = "inconclusive", f"overall mAP50-95 {overall:+.3f} is within +/-{threshold:.3f} and no class regresses"
+    return {"verdict": verdict, "reason": reason, "overall_delta_mAP50-95": overall,
+            "overall_threshold": threshold, "classes": classes}
+
+
+def noise_markdown(cmp_table: pd.DataFrame, noise: pd.DataFrame, decision: dict,
+                   baseline: str, new: str, split: str) -> str:
+    t = cmp_table.xs("all", level="group")
+    n = noise.xs("all", level="group")
+    lines = [f"# {new} vs {baseline}, with seed noise ({split} split, all images)", ""]
+    lines += ["`noise` = difference between two baseline runs that differ only by the seed.", "",
+              "| class | boxes | delta mAP50 | noise | delta mAP50-95 | noise |", "|---|--:|--:|--:|--:|--:|"]
+    for cls, r in t.iterrows():
+        lines.append(f"| {cls} | {int(r['boxes'])} | {r['delta_mAP50']:+.3f} | {n.loc[cls, 'noise_mAP50']:.3f} | "
+                     f"{r['delta_mAP50-95']:+.3f} | {n.loc[cls, 'noise_mAP50-95']:.3f} |")
+    small = [c["class"] for c in decision["classes"] if not c["judged"]]
+    lines += ["", f"**Verdict: {decision['verdict']}** ({decision['reason']}).", ""]
+    if small:
+        lines.append(f"Not judged (under {MIN_CLASS_BOXES} boxes): {', '.join(small)}.")
+        lines.append("")
+    return "\n".join(lines)

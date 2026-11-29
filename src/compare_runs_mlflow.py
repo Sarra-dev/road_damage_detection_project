@@ -12,6 +12,8 @@ What it does:
       - artifacts: comparison_<split>.csv, comparison_<split>.md, bar chart, training-curve chart
       - tags linking the two compared runs
   * tags the new run with its decision (decision=keep / rejected) so it shows in the runs table
+  * optional --noise-dir: a rerun of the baseline with another seed (e.g. baseline_seed1). It measures
+    the run-to-run noise, and a second, noise-aware verdict is added (reject / keep_new / inconclusive)
 The tracking server is MLFLOW_TRACKING_URI, otherwise the local sqlite:///mlflow.db.
 """
 import argparse
@@ -29,7 +31,15 @@ import mlflow  # noqa: E402
 import pandas as pd  # noqa: E402
 from mlflow.tracking import MlflowClient  # noqa: E402
 
-from compare_logic import compare, decide, load_table, to_markdown  # noqa: E402
+from compare_logic import (  # noqa: E402
+    compare,
+    decide,
+    decide_with_noise,
+    load_table,
+    noise_levels,
+    noise_markdown,
+    to_markdown,
+)
 
 p = argparse.ArgumentParser()
 p.add_argument("baseline_dir", type=Path)
@@ -37,10 +47,12 @@ p.add_argument("new_dir", type=Path)
 p.add_argument("--baseline-name", default="baseline_yolov8s")
 p.add_argument("--new-name", required=True)
 p.add_argument("--splits", nargs="+", default=["test", "valid"])
+p.add_argument("--noise-dir", type=Path, help="results folder of a baseline rerun with another seed")
+p.add_argument("--noise-name", default="baseline_seed1")
 p.add_argument("--decision-split", default="test", help="split the verdict is based on")
 args = p.parse_args()
 
-for d in (args.baseline_dir, args.new_dir):
+for d in (args.baseline_dir, args.new_dir, *([args.noise_dir] if args.noise_dir else [])):
     if not (d / "eval_table.csv").exists():
         sys.exit(f"{d}/eval_table.csv not found: give the extracted results folders.")
 
@@ -58,12 +70,16 @@ def run_id_of(name):
 
 
 base_id, new_id = run_id_of(args.baseline_name), run_id_of(args.new_name)
-tables, decisions = {}, {}
+tables, decisions, noises, noise_decisions = {}, {}, {}, {}
 for split in args.splits:
-    tables[split] = compare(load_table(args.baseline_dir / "eval_table.csv", split),
-                            load_table(args.new_dir / "eval_table.csv", split))
+    base_table = load_table(args.baseline_dir / "eval_table.csv", split)
+    tables[split] = compare(base_table, load_table(args.new_dir / "eval_table.csv", split))
     decisions[split] = decide(tables[split])
+    if args.noise_dir:
+        noises[split] = noise_levels(base_table, load_table(args.noise_dir / "eval_table.csv", split))
+        noise_decisions[split] = decide_with_noise(tables[split], noises[split])
 verdict = decisions[args.decision_split]
+noise_verdict = noise_decisions.get(args.decision_split)
 
 
 def bar_chart(path, split):
@@ -71,7 +87,9 @@ def bar_chart(path, split):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     for ax, m in zip(axes, ["mAP50", "mAP50-95"]):
         x = range(len(t))
-        ax.bar([i - 0.2 for i in x], t[f"baseline_{m}"], 0.4, label=args.baseline_name)
+        err = noises[split].xs("all", level="group")[f"noise_{m}"] if split in noises else None
+        ax.bar([i - 0.2 for i in x], t[f"baseline_{m}"], 0.4, yerr=err, capsize=3,
+               label=args.baseline_name + (" (+/- seed noise)" if err is not None else ""))
         ax.bar([i + 0.2 for i in x], t[f"new_{m}"], 0.4, label=args.new_name)
         ax.set_xticks(list(x))
         ax.set_xticklabels([c.replace("_crack", "") for c in t.index], rotation=20)
@@ -114,6 +132,8 @@ with mlflow.start_run(run_name=run_name) as run, tempfile.TemporaryDirectory() a
         "decision": "keep_new" if verdict["keep_new"] else "keep_baseline",
         "decision_split": args.decision_split,
     })
+    if noise_verdict:
+        mlflow.set_tags({"decision_noise_aware": noise_verdict["verdict"], "noise_run": args.noise_name})
     mlflow.log_param("decision_rule", "mAP50-95 up, transverse mAP50 up, no class mAP50 drop > 0.03")
 
     for split, t in tables.items():
@@ -127,6 +147,17 @@ with mlflow.start_run(run_name=run_name) as run, tempfile.TemporaryDirectory() a
             mlflow.log_metric(f"decision/{split}/{name}", float(ok))
         mlflow.log_metric(f"decision/{split}/keep_new", float(decisions[split]["keep_new"]))
 
+        if split in noises:
+            for (group, cls), row in noises[split].iterrows():
+                for m in ["mAP50", "mAP50-95"]:
+                    if not math.isnan(row[f"noise_{m}"]):
+                        mlflow.log_metric(f"noise/{split}/{group}/{cls}/{m}", row[f"noise_{m}"])
+            nd = noise_decisions[split]
+            mlflow.log_metric(f"decision_noise/{split}/overall_threshold", nd["overall_threshold"])
+            mlflow.log_metric(f"decision_noise/{split}/keep_new", float(nd["verdict"] == "keep_new"))
+            mlflow.log_metric(f"decision_noise/{split}/reject", float(nd["verdict"] == "reject"))
+            (tmp / f"comparison_noise_{split}.md").write_text(
+                noise_markdown(t, noises[split], nd, args.baseline_name, args.new_name, split))
         t.round(4).to_csv(tmp / f"comparison_{split}.csv")
         (tmp / f"comparison_{split}.md").write_text(
             to_markdown(t, decisions[split], args.baseline_name, args.new_name, split))
@@ -138,6 +169,8 @@ with mlflow.start_run(run_name=run_name) as run, tempfile.TemporaryDirectory() a
     if new_id:
         client.set_tag(new_id, "decision", "keep_new" if verdict["keep_new"] else "rejected_vs_baseline")
         client.set_tag(new_id, "compared_with", args.baseline_name)
+        if noise_verdict:
+            client.set_tag(new_id, "decision_noise_aware", noise_verdict["verdict"])
     if base_id:
         client.set_tag(base_id, "role", "baseline")
 
@@ -150,3 +183,5 @@ for name, ok in verdict["checks"].items():
 print(f"  overall mAP50 {verdict['overall_delta_mAP50']:+.3f} | mAP50-95 {verdict['overall_delta_mAP50-95']:+.3f} "
       f"| worst class {verdict['worst_class']} {verdict['worst_class_delta_mAP50']:+.3f}")
 print("  Verdict:", f"keep {args.new_name}" if verdict["keep_new"] else f"keep the baseline ({args.baseline_name})")
+if noise_verdict:
+    print(f"  Noise-aware verdict (noise run: {args.noise_name}): {noise_verdict['verdict']} - {noise_verdict['reason']}")
