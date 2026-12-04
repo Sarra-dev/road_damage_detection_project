@@ -13,13 +13,13 @@ import {
   validateFile,
 } from "./lib.js";
 
+// Only shown when something is wrong; nothing is displayed while the API and the model are fine.
 function StatusPill({ health }) {
   const text = {
-    checking: "Checking the API…",
     offline: "API offline",
     degraded: "API running, model not loaded",
-    ready: `Model ready${health.model?.version ? ` (v${health.model.version})` : ""}`,
   }[health.state];
+  if (!text) return null;
   return (
     <span className={`pill pill-${health.state}`} role="status">
       <span className="dot" aria-hidden="true" />
@@ -266,10 +266,6 @@ export default function App() {
         </aside>
       </main>
 
-      <footer className="footer">
-        The model was trained on RDD2022 road images from the Czech Republic and India. Results on other kinds of roads
-        or cameras may be less reliable.
-      </footer>
     </div>
   );
 }

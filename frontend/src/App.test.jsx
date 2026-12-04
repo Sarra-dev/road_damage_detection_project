@@ -32,9 +32,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("App", () => {
-  it("shows that the model is ready", async () => {
+  it("shows no status badge while the API and the model are fine", async () => {
     render(<App />);
-    expect(await screen.findByText("Model ready (v1)")).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/health"), expect.anything()));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Model ready/)).not.toBeInTheDocument();
+  });
+
+  it("warns when the API is running but the model is not loaded", async () => {
+    fetchMock.mockImplementation(async () =>
+      reply(200, { status: "degraded", model_loaded: false, error: "best.pt not found", model: {} }),
+    );
+    render(<App />);
+    expect(await screen.findByText("API running, model not loaded")).toBeInTheDocument();
   });
 
 

@@ -1,4 +1,6 @@
 [core]
-    remote = localstorage
+    remote = origin
 ['remote "localstorage"']
     url = C:\Users\LENOVO\Documents\dvc_storage
+['remote "origin"']
+    url = https://dagshub.com/Sarra-dev/road_damage_detection_project.mlflow
