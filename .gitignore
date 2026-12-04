@@ -10,3 +10,5 @@ mlruns/
 runs/
 kaggle_runs/
 mlflow_smoke.dbdata/raw/rdd2022.zip
+.model_cache/
+data/raw/rdd2022.zip

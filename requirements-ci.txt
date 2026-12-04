@@ -5,3 +5,8 @@ mlflow==3.17.2
 matplotlib
 pytest
 ruff
+# API tests
+fastapi
+httpx
+python-multipart
+pillow

@@ -1,0 +1,81 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App.jsx";
+
+const model = { source: "registry", name: "road-damage-detector", alias: "champion", version: "1", test_mAP50: "0.3842" };
+const health = { status: "ok", model_loaded: true, error: null, model };
+const box = { x1: 20, y1: 10, x2: 120, y2: 60 };
+const prediction = {
+  image: { width: 200, height: 100 },
+  detections: [
+    { class_id: 3, class_name: "pothole", confidence: 0.9, box },
+    { class_id: 0, class_name: "longitudinal_crack", confidence: 0.3, box },
+    { class_id: 1, class_name: "transverse_crack", confidence: 0.1, box },
+  ],
+  counts: { pothole: 1, longitudinal_crack: 1, transverse_crack: 1 },
+  inference_ms: 123.4,
+  model,
+};
+
+const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+const png = () => new File(["x"], "road.png", { type: "image/png" });
+const choose = (file) => fireEvent.change(screen.getByLabelText("Choose an image"), { target: { files: [file] } });
+
+let fetchMock;
+beforeEach(() => {
+  URL.createObjectURL = vi.fn(() => "blob:test");
+  URL.revokeObjectURL = vi.fn();
+  fetchMock = vi.fn(async (url) => (String(url).includes("/health") ? reply(200, health) : reply(200, prediction)));
+  vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("App", () => {
+  it("shows that the model is ready", async () => {
+    render(<App />);
+    expect(await screen.findByText("Model ready (v1)")).toBeInTheDocument();
+  });
+
+
+  it("lists detections, asks the API for conf 0.05 and filters with the slider", async () => {
+    render(<App />);
+    choose(png());
+
+    // default slider = 25%: pothole (90%) and longitudinal crack (30%) are shown, transverse (10%) is not
+    expect(await screen.findByText("2 detections")).toBeInTheDocument();
+    expect(screen.getAllByText("Pothole 90%").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Transverse crack/)).not.toBeInTheDocument();
+    const predictCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/predict"));
+    expect(String(predictCall[0])).toContain("conf=0.05");
+
+    fireEvent.change(screen.getByLabelText(/Minimum confidence/), { target: { value: "0.5" } });
+    expect(screen.getByText("1 detection")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Minimum confidence/), { target: { value: "0.05" } });
+    expect(screen.getByText("3 detections")).toBeInTheDocument();
+    expect(screen.getByText("Test mAP50")).toBeInTheDocument();
+  });
+
+  it("shows the message of the API when the image is rejected", async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).includes("/health") ? reply(200, health) : reply(400, { detail: "The file is not a valid image." }),
+    );
+    render(<App />);
+    choose(png());
+    expect(await screen.findByRole("alert")).toHaveTextContent("The file is not a valid image.");
+  });
+
+  it("does not upload a file that is not an image", async () => {
+    render(<App />);
+    choose(new File(["hello"], "notes.txt", { type: "text/plain" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("image file");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/predict"))).toBe(false);
+  });
+
+  it("says so when the API cannot be reached", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("API offline")).toBeInTheDocument());
+  });
+});

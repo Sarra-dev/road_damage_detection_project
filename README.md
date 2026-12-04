@@ -3,7 +3,7 @@
 [![CI/CD](https://github.com/Sarra-dev/road_damage_detection_project/actions/workflows/ci.yml/badge.svg)](https://github.com/Sarra-dev/road_damage_detection_project/actions/workflows/ci.yml)
 
 An automatic road damage detector based on deep learning, delivered through a reproducible MLOps workflow.
-A YOLOv8 object detection model locates and classifies **cracks and potholes** in road images.
+A YOLO object detection model locates and classifies **cracks and potholes** in road images.
 
 | Class | Description |
 | :--- | :--- |
@@ -22,12 +22,15 @@ A YOLOv8 object detection model locates and classifies **cracks and potholes** i
 
 - ✅ **Data:** RDD2022 (Czech + India) downloaded, validated and versioned with DVC
 - ✅ **Baseline:** YOLOv8s trained on a Kaggle T4 GPU: **mAP50 0.364 · mAP50-95 0.161** on the test split
+- ✅ **Best model so far:** YOLO26s (exp6), same setup as the baseline: **mAP50 0.384 · mAP50-95 0.172** on the test split, better than the seed noise on both splits
 - ✅ **Tracking:** MLflow logs params, training curves, per-class metrics and weights
 - ✅ **Evaluation:** results per split, country and class, plus run comparison logged in MLflow (baseline vs experiments, with the run-to-run seed noise measured)
-- ✅ **Experiments:** exp3, exp4 (960 px) and exp5 (YOLO11s) all rejected against the baseline; exp6 (YOLO26s) is prepared
+- ✅ **Experiments:** exp3, exp4 (960 px) and exp5 (YOLO11s) rejected against the baseline; **exp6 (YOLO26s) accepted** (first run to beat it)
 - ✅ **Docker:** tooling image + `docker-compose.yml` (MLflow server and run comparison)
 - ✅ **CI/CD:** GitHub Actions (lint, unit tests, Docker build, image published to GHCR on `main`)
-- ⏳ **Next:** FastAPI backend, React frontend, API container in `docker-compose.yml`, data-drift monitoring
+- ✅ **Model registry:** the selected weights are registered in MLflow (`road-damage-detector`, alias `champion`), only if the comparison accepted the run
+- ✅ **API:** FastAPI backend (`POST /predict`) that serves the `champion` model, also as a service in `docker-compose.yml`
+- ⏳ **Next:** React frontend, deployment, data-drift monitoring
 
 ---
 
@@ -54,9 +57,12 @@ road_damage_detection_project/
 │   ├── evaluate.py           # evaluation per split / country / class
 │   ├── compare_evals.py      # side-by-side comparison of eval tables (terminal)
 │   ├── log_kaggle_run.py     # log a finished Kaggle run into MLflow
-│   ├── compare_logic.py      # comparison + decision rule (pure pandas, unit-tested)
+│   ├── compare_logic.py      # comparison + decision rules (pure pandas, unit-tested)
+│   ├── model_registry.py     # register the accepted model in MLflow / fetch the champion
+│   ├── detector.py           # YOLO wrapper + model loading (MODEL_PATH or registry)
+│   ├── api.py                # FastAPI backend
 │   └── compare_runs_mlflow.py# log a baseline-vs-new comparison run to MLflow
-├── tests/                    # pytest: data helpers and decision rule
+├── tests/                    # pytest: data helpers, decision rules, model registry, API
 ├── Dockerfile                # tooling image (CPU)
 ├── docker-compose.yml        # MLflow server + comparison job
 ├── dvc.yaml / dvc.lock       # DVC pipeline (validate → train → evaluate)
@@ -70,7 +76,8 @@ road_damage_detection_project/
 ├── params.baseline_seed1.yaml# baseline with another seed: measures the run-to-run noise
 ├── metrics.json              # metrics of the last training run
 ├── requirements.txt          # full dependencies (training, evaluation)
-└── requirements-ci.txt       # light dependencies (lint, tests, comparison)
+├── requirements-api.txt      # extra dependencies of the API
+└── requirements-ci.txt       # light dependencies (lint, tests, comparison, API tests)
 ```
 
 Experiment 4 (960 px) is defined as a preset in the Kaggle notebook (`EXPERIMENT = "exp4_imgsz960"`); the notebook also has the presets of exp5, exp6 and `baseline_seed1`. The parameters of every run are saved in its results zip as `params.run.yaml`.
@@ -222,13 +229,14 @@ To look at it in the MLflow UI: open the experiment, tick the two runs and click
 
 | Run | Setup | mAP50 | mAP50-95 | Decision |
 | :--- | :--- | :---: | :---: | :---: |
-| **Baseline** (kept) | YOLOv8s · 50 epochs · 640 px · seed 42 | **0.364** | **0.161** | kept |
+| **Baseline** | YOLOv8s · 50 epochs · 640 px · seed 42 | 0.364 | 0.161 | reference |
 | Baseline, seed 1 | same setup, `seed=1` | 0.368 | 0.161 | noise reference |
 | Experiment 3 | YOLOv8m · 80 epochs + early stopping · cosine LR · transverse ×3 | 0.335 | 0.147 | rejected |
 | Experiment 4 | YOLOv8s · 50 epochs · **960 px** · batch 8 | 0.340 | 0.143 | rejected |
 | Experiment 5 | **YOLO11s** · 50 epochs · 640 px (only the model changes) | 0.338 | 0.152 | rejected |
+| **Experiment 6** | **YOLO26s** · 50 epochs · 640 px (only the model changes) | **0.384** | **0.172** | **kept (best)** |
 
-**mAP50 per class (baseline):** longitudinal 0.33 · transverse 0.16 · alligator 0.59 · pothole 0.37
+**mAP50 per class:** baseline: longitudinal 0.33 · transverse 0.16 · alligator 0.59 · pothole 0.37; exp6: longitudinal 0.34 · transverse 0.18 · alligator 0.64 · pothole 0.38
 
 ### Baseline vs experiment 4 (960 px)
 
@@ -268,6 +276,29 @@ Both runs were still improving at epoch 50.
 
 ![exp5 vs baseline, with seed noise](docs/images/compare_test_bars_exp5.png)
 
+### Experiment 6 (YOLO26s): the first model that beats the baseline
+
+Same setup as the baseline (50 epochs, 640 px, batch 16, seed 42); only the model changes. Test split unless stated:
+
+| Metric | Baseline | exp6 | Change | Seed noise |
+| :--- | :---: | :---: | :---: | :---: |
+| overall mAP50 | 0.364 | 0.384 | +0.020 | 0.004 |
+| overall mAP50-95 | 0.161 | 0.172 | +0.011 | 0.000 |
+| overall mAP50 (validation) | 0.378 | 0.409 | +0.031 | 0.003 |
+| overall mAP50-95 (validation) | 0.171 | 0.189 | +0.017 | 0.003 |
+| longitudinal mAP50 | 0.333 | 0.341 | +0.008 | 0.007 |
+| transverse mAP50 | 0.161 | 0.181 | +0.020 | 0.031 |
+| alligator mAP50 | 0.590 | 0.637 | +0.047 | 0.027 |
+| pothole mAP50 | 0.374 | 0.378 | +0.005 | 0.013 |
+
+- **Both decision rules accept it:** the original rule (all three checks pass) and the noise-aware rule (`keep_new`: overall mAP50-95 +0.011 is above the 0.01 threshold and no class regresses).
+- **The gain is consistent:** it is 5 to 10 times the seed noise on overall mAP50 and has the same sign and a similar size on the validation split. Alligator cracks gain the most (+0.047, above their noise). Transverse and pothole are not worse, unlike in exp4 and exp5.
+- **Where it comes from:** India (723 of the 953 test boxes) gains +0.021 mAP50, Czech is flat (-0.004). These country-level differences were not compared with the seed noise.
+- **Limits:** the overall mAP50-95 gain on the test split is only just above the threshold; exp6 was trained once (one seed) while the noise comes from two baseline runs; training took 1.74 h against 1.32 h for the baseline on the same GPU (+32%); inference speed was not measured. Retraining exp6 with `seed=1` would confirm the gain.
+- Like the baseline, exp6 is still improving at epoch 50 (its best epoch is the last one), so longer training may help both.
+
+![exp6 vs baseline, with seed noise](docs/images/compare_test_bars_exp6.png)
+
 ---
 
 ## Docker
@@ -290,6 +321,65 @@ docker compose down                               # stop (add -v to also delete 
 - If port 5000 is already used on your machine (for example by a local `mlflow ui`), change only the **host** side of the mapping to `"5001:5000"` in `docker-compose.yml`.
 - To compare another run, override the command: `docker compose --profile tools run --rm compare sh scripts/run_comparison.sh kaggle_runs/baseline kaggle_runs/exp5_yolo11s exp5_yolo11s kaggle_runs/baseline_seed1`.
 - The API and frontend services will be added to `docker-compose.yml` when they exist.
+
+---
+
+## Model registry
+
+The weights that are served are not passed around as files. They are registered in the MLflow Model Registry as **`road-damage-detector`**, and the alias **`champion`** marks the version to serve (currently exp6, YOLO26s). `src/model_registry.py`:
+
+```bash
+# register (needs the comparison to have accepted the run: tag decision_noise_aware = keep_new)
+python src/model_registry.py register --run exp6_yolo26s --folder kaggle_runs/exp6_yolo26s
+
+# download the champion weights (prints the path of best.pt)
+python src/model_registry.py fetch
+```
+
+- A run that the comparison did not accept is refused (`--force` overrides). Registering the same run twice keeps one version.
+- Each version carries tags with its test scores (`test_mAP50`, `test_mAP50-95`) and the run name.
+- To serve another model later, register it and the alias moves to the new version: the API code does not change.
+- With a local `mlflow.db`, the weights are stored in the `mlruns/` folder next to it, so do not delete that folder. A shared server (Docker or DagsHub) does not have this problem.
+
+---
+
+## API
+
+FastAPI backend: upload a road image and get the detected damages as JSON.
+
+```bash
+# local (from the project root), with a local weights file ...
+MODEL_PATH=kaggle_runs/exp6_yolo26s/best.pt PYTHONPATH=src uvicorn api:app --port 8000
+# ... or with the model registered in MLflow (set MLFLOW_TRACKING_URI if it is not the local mlflow.db)
+PYTHONPATH=src uvicorn api:app --port 8000
+```
+
+Then open http://localhost:8000/docs for the interactive page.
+
+| Endpoint | What it does |
+| :--- | :--- |
+| `GET /health` | always answers; says whether the model is loaded, which version, and the error if it could not be loaded |
+| `GET /ready` | 200 when the model is loaded, 503 otherwise |
+| `POST /predict` | multipart image `file`, optional query `conf` (0 to 1, default 0.25); returns the detections (`class_name`, `confidence`, pixel `box`), counts per class, the image size, the inference time and the model version |
+
+```bash
+curl -F "file=@road.jpg" "http://localhost:8000/predict?conf=0.3"
+```
+
+- Invalid files get 400, files above 10 MB (`MAX_UPLOAD_MB`) get 413, and requests while the model is not loaded get 503. The API stays up when the model cannot be loaded and reports why on `/health`.
+- Inference runs on CPU at 640 px, one image at a time.
+- The tests use a fake detector, so they run without PyTorch (`pytest tests/test_api.py`).
+
+**With Docker:**
+
+```bash
+docker compose build
+docker compose up -d mlflow
+# log the runs and register the model in the Docker MLflow
+docker compose --profile tools run --rm compare sh -c "sh scripts/run_comparison.sh kaggle_runs/baseline kaggle_runs/exp6_yolo26s exp6_yolo26s kaggle_runs/baseline_seed1 && python src/model_registry.py register --run exp6_yolo26s --folder kaggle_runs/exp6_yolo26s"
+docker compose up -d api          # restart it with `docker compose restart api` if the model was registered after it started
+curl http://localhost:8000/health
+```
 
 ---
 
@@ -320,10 +410,11 @@ The tests cover the rare-class oversampling (`data_utils.py`) and both decision 
 
 ## Tech stack
 
-- **Model:** YOLOv8 (Ultralytics), transfer learning from pre-trained weights
+- **Model:** YOLO (Ultralytics), transfer learning from pre-trained weights: YOLOv8s baseline, YOLO26s selected (exp6)
 - **Data versioning:** DVC
 - **Experiment tracking and run comparison:** MLflow
 - **Training:** Kaggle T4 GPU
 - **Containers:** Docker, Docker Compose
 - **CI/CD:** GitHub Actions, GitHub Container Registry, ruff, pytest
-- **Planned:** FastAPI, React, data-drift monitoring
+- **API:** FastAPI, Uvicorn, Pillow
+- **Planned:** React frontend, data-drift monitoring

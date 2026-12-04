@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { getHealth, predict } from "./api.js";
+import {
+  DEFAULT_CONF,
+  MIN_CONF,
+  boxStyle,
+  classInfo,
+  countByClass,
+  filterDetections,
+  formatConfidence,
+  labelAnchor,
+  validateFile,
+} from "./lib.js";
+
+function StatusPill({ health }) {
+  const text = {
+    checking: "Checking the API…",
+    offline: "API offline",
+    degraded: "API running, model not loaded",
+    ready: `Model ready${health.model?.version ? ` (v${health.model.version})` : ""}`,
+  }[health.state];
+  return (
+    <span className={`pill pill-${health.state}`} role="status">
+      <span className="dot" aria-hidden="true" />
+      {text}
+    </span>
+  );
+}
+
+function modelLabel(model) {
+  if (!model || !model.source) return "unknown";
+  if (model.source === "registry") return `${model.name}@${model.alias} v${model.version}`;
+  return "local weights file";
+}
+
+export default function App() {
+  const [health, setHealth] = useState({ state: "checking", model: null });
+  const [preview, setPreview] = useState(null);
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [minConf, setMinConf] = useState(DEFAULT_CONF);
+  const [hovered, setHovered] = useState(null);
+  const [dragging, setDragging] = useState(false);
+  const abortRef = useRef(null);
+  const urlRef = useRef(null);
+
+  const checkHealth = useCallback(async () => {
+    try {
+      const body = await getHealth();
+      setHealth({ state: body.model_loaded ? "ready" : "degraded", model: body.model, error: body.error });
+    } catch {
+      setHealth({ state: "offline", model: null });
+    }
+  }, []);
+
+  useEffect(() => {
+    checkHealth();
+    return () => {
+      abortRef.current?.abort();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    };
+  }, [checkHealth]);
+
+  const analyze = useCallback(
+    async (file) => {
+      const problem = validateFile(file);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      urlRef.current = URL.createObjectURL(file);
+      setPreview({ url: urlRef.current, name: file.name });
+      setError(null);
+      setResult(null);
+      setHovered(null);
+      setLoading(true);
+      try {
+        // ask for everything above MIN_CONF once; the slider then filters in the browser
+        const data = await predict(file, MIN_CONF, controller.signal);
+        if (abortRef.current === controller) setResult(data);
+      } catch (e) {
+        if (e.name === "AbortError") return;
+        setError(e.message);
+        checkHealth();
+      } finally {
+        if (abortRef.current === controller) setLoading(false);
+      }
+    },
+    [checkHealth],
+  );
+
+  const onPick = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // allow choosing the same file again
+    if (file) analyze(file);
+  };
+
+  const onDrop = (event) => {
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) analyze(file);
+  };
+
+  const visible = useMemo(() => (result ? filterDetections(result.detections, minConf) : []), [result, minConf]);
+  const counts = useMemo(() => countByClass(visible), [visible]);
+  const testScore = result?.model?.test_mAP50;
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div>
+          <h1>Road Damage Detector</h1>
+          <p className="subtitle">Upload a road photo to find cracks and potholes.</p>
+        </div>
+        <StatusPill health={health} />
+      </header>
+
+      <main className="layout">
+        <section className="stage-panel" aria-label="Image">
+          {preview ? (
+            <div className="stage-image">
+              <img src={preview.url} alt={`Uploaded road photo ${preview.name}`} />
+              {result && (
+                <div className="boxes">
+                  {visible.map((d, i) => {
+                    const { label, color } = classInfo(d.class_name);
+                    return (
+                      <div
+                        key={i}
+                        className={`box${hovered === i ? " active" : ""}`}
+                        style={{ ...boxStyle(d.box, result.image), borderColor: color }}
+                        onMouseEnter={() => setHovered(i)}
+                        onMouseLeave={() => setHovered(null)}
+                      >
+                        <span className={`tag ${labelAnchor(d.box, result.image)}`} style={{ background: color }}>
+                          {label} {formatConfidence(d.confidence)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {loading && (
+                <div className="overlay" role="status">
+                  <span className="spinner" aria-hidden="true" /> Analyzing…
+                </div>
+              )}
+            </div>
+          ) : (
+            <label
+              className={`dropzone${dragging ? " dragging" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+            >
+              <span className="dropzone-icon" aria-hidden="true">🛣️</span>
+              <strong>Drop a road photo here</strong>
+              <span>or use the button below (JPEG, PNG or WebP, up to 10 MB)</span>
+            </label>
+          )}
+
+          <div className="actions">
+            <label className="button">
+              {preview ? "Choose another image" : "Choose an image"}
+              <input className="sr-only" type="file" accept="image/*" onChange={onPick} aria-label="Choose an image" />
+            </label>
+          </div>
+
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+        </section>
+
+        <aside className="side" aria-label="Results">
+          <div className="card">
+            <label htmlFor="conf" className="slider-label">
+              Minimum confidence: <strong>{Math.round(minConf * 100)}%</strong>
+            </label>
+            <input
+              id="conf"
+              type="range"
+              min={MIN_CONF}
+              max={0.95}
+              step={0.05}
+              value={minConf}
+              onChange={(e) => setMinConf(Number(e.target.value))}
+            />
+            <p className="hint">Lower values show more (and less certain) detections.</p>
+          </div>
+
+          <div className="card" aria-live="polite">
+            <h2>Detections</h2>
+            {!result && !loading && <p className="muted">Results appear here after you choose an image.</p>}
+            {loading && <p className="muted">Analyzing the image…</p>}
+            {result && visible.length === 0 && (
+              <p>No damage detected above {Math.round(minConf * 100)}% confidence.</p>
+            )}
+            {result && visible.length > 0 && (
+              <>
+                <p>
+                  <strong>{`${visible.length} ${visible.length === 1 ? "detection" : "detections"}`}</strong>
+                </p>
+                <ul className="chips">
+                  {counts.map(({ name, count }) => (
+                    <li key={name} className="chip">
+                      <span className="swatch" style={{ background: classInfo(name).color }} aria-hidden="true" />
+                      {classInfo(name).label}: {count}
+                    </li>
+                  ))}
+                </ul>
+                <ol className="list">
+                  {visible.map((d, i) => (
+                    <li
+                      key={i}
+                      tabIndex={0}
+                      className={hovered === i ? "active" : ""}
+                      onMouseEnter={() => setHovered(i)}
+                      onMouseLeave={() => setHovered(null)}
+                      onFocus={() => setHovered(i)}
+                      onBlur={() => setHovered(null)}
+                    >
+                      <span className="swatch" style={{ background: classInfo(d.class_name).color }} aria-hidden="true" />
+                      <span className="grow">{classInfo(d.class_name).label}</span>
+                      <span>{formatConfidence(d.confidence)}</span>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </div>
+
+          {result && (
+            <div className="card">
+              <h2>Details</h2>
+              <dl className="details">
+                <dt>Image</dt>
+                <dd>
+                  {result.image.width} × {result.image.height} px
+                </dd>
+                <dt>Inference time</dt>
+                <dd>{Math.round(result.inference_ms)} ms</dd>
+                <dt>Model</dt>
+                <dd>{modelLabel(result.model)}</dd>
+                {testScore && (
+                  <>
+                    <dt>Test mAP50</dt>
+                    <dd>{Number(testScore).toFixed(3)}</dd>
+                  </>
+                )}
+              </dl>
+            </div>
+          )}
+        </aside>
+      </main>
+
+      <footer className="footer">
+        The model was trained on RDD2022 road images from the Czech Republic and India. Results on other kinds of roads
+        or cameras may be less reliable.
+      </footer>
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+# Extra dependencies of the API (on top of requirements.txt, which brings ultralytics and torch)
+fastapi
+uvicorn[standard]
+python-multipart
+pillow
+mlflow==3.17.2

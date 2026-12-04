@@ -1,5 +1,6 @@
-# docker compose up -d mlflow                      -> MLflow UI on http://localhost:5001
+# docker compose up -d mlflow                      -> MLflow UI on http://localhost:5000
 # docker compose --profile tools run --rm compare  -> log baseline + new run, then compare them
+# docker compose --profile api up -d api           -> API on http://localhost:8000/docs (needs a registered model)
 services:
   mlflow:
     build: .
@@ -10,7 +11,7 @@ services:
       --serve-artifacts --artifacts-destination /mlflow/artifacts
       --allowed-hosts mlflow,mlflow:*,localhost:*,127.0.0.1:*
     ports:
-      - "5001:5000"
+      - "5000:5000"
     volumes:
       - mlflow-data:/mlflow
 
@@ -22,16 +23,26 @@ services:
       - mlflow
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      GIT_PYTHON_REFRESH: quiet
     volumes:
       - ./kaggle_runs:/app/kaggle_runs:ro
     command: ["sh", "scripts/run_comparison.sh"]
 
-  # TODO (Ines): add the FastAPI service here once the API exists, e.g.
-  # api:
-  #   build: ./api
-  #   ports: ["8000:8000"]
-  #   environment:
-  #     MLFLOW_TRACKING_URI: http://mlflow:5000
+  api:
+    build: .
+    image: road-damage-tools
+    profiles: ["api"]
+    command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      - mlflow
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000   # the model is fetched from the registry (alias champion)
+      GIT_PYTHON_REFRESH: quiet
+    ports:
+      - "8001:8000"
+    volumes:
+      - model-cache:/app/.model_cache
 
 volumes:
   mlflow-data:
+  model-cache:

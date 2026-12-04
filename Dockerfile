@@ -15,11 +15,15 @@ WORKDIR /app
 RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 COPY requirements.txt .
 RUN pip install -r requirements.txt
+COPY requirements-api.txt .
+RUN pip install -r requirements-api.txt
 
 COPY src ./src
 COPY scripts ./scripts
 COPY configs ./configs
 COPY params*.yaml dvc.yaml ./
+
+EXPOSE 8000
 
 # default: show the available comparison tool. Override the command in docker-compose or `docker run`.
 CMD ["python", "src/compare_runs_mlflow.py", "--help"]
