@@ -12,10 +12,12 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import PlainTextResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from detector import load_detector
+from metrics import Metrics
 
 
 class Box(BaseModel):
@@ -57,6 +59,7 @@ def create_app(loader=None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.detector, app.state.model_info, app.state.error = None, {}, None
         app.state.lock = threading.Lock()  # one prediction at a time (the model is not thread-safe)
+        app.state.metrics = Metrics()
         try:
             app.state.detector, app.state.model_info = loader()
         except Exception as exc:  # the API stays up and reports the problem on /health
@@ -77,22 +80,32 @@ def create_app(loader=None) -> FastAPI:
             raise HTTPException(503, f"Model not loaded: {app.state.error}")
         return {"status": "ready"}
 
+    @app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
+    def metrics():
+        """Prometheus text format: request outcomes, detections per class, inference time."""
+        return PlainTextResponse(app.state.metrics.render(app.state.detector is not None),
+                                 media_type="text/plain; version=0.0.4")
+
     @app.post("/predict", response_model=PredictResponse)
     def predict(file: UploadFile = File(..., description="A road image (JPEG, PNG or WebP)"),
                 conf: float = Query(0.25, ge=0.0, le=1.0, description="Minimum confidence of a detection")):
         if app.state.detector is None:
+            app.state.metrics.record_request("model_unavailable")
             raise HTTPException(503, f"Model not loaded: {app.state.error}")
         limit = max_upload_bytes()
         data = file.file.read(limit + 1)
         if len(data) > limit:
+            app.state.metrics.record_request("too_large")
             raise HTTPException(413, f"Image larger than {limit // (1024 * 1024)} MB.")
         if not data:
+            app.state.metrics.record_request("invalid_image")
             raise HTTPException(400, "Empty file.")
         try:
             image = Image.open(io.BytesIO(data))
             image.load()
             image = ImageOps.exif_transpose(image).convert("RGB")  # phone photos: apply the rotation flag, like browsers do
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+            app.state.metrics.record_request("invalid_image")
             raise HTTPException(400, "The file is not a valid image (JPEG, PNG or WebP).") from None
 
         start = time.perf_counter()
@@ -103,6 +116,8 @@ def create_app(loader=None) -> FastAPI:
         counts: dict[str, int] = {}
         for d in detections:
             counts[d.class_name] = counts.get(d.class_name, 0) + 1
+        app.state.metrics.record_request("ok")
+        app.state.metrics.record_inference(elapsed_ms / 1000, counts)
         return PredictResponse(
             image=ImageInfo(width=image.width, height=image.height),
             detections=[DetectionOut(class_id=d.class_id, class_name=d.class_name, confidence=round(d.confidence, 4),

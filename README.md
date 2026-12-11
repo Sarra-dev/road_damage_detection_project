@@ -61,6 +61,7 @@ road_damage_detection_project/
 │   ├── model_registry.py     # register the accepted model in MLflow / fetch the champion
 │   ├── detector.py           # YOLO wrapper + model loading (MODEL_PATH or registry)
 │   ├── api.py                # FastAPI backend
+│   ├── metrics.py            # in-memory monitoring metrics served on /metrics
 │   └── compare_runs_mlflow.py# log a baseline-vs-new comparison run to MLflow
 ├── tests/                    # pytest: data helpers, decision rules, model registry, API
 ├── Dockerfile                # tooling image (CPU)
@@ -360,6 +361,7 @@ Then open http://localhost:8000/docs for the interactive page.
 | :--- | :--- |
 | `GET /health` | always answers; says whether the model is loaded, which version, and the error if it could not be loaded |
 | `GET /ready` | 200 when the model is loaded, 503 otherwise |
+| `GET /metrics` | monitoring in the Prometheus text format: `/predict` calls by outcome, detections per class, inference-time histogram, model loaded or not |
 | `POST /predict` | multipart image `file`, optional query `conf` (0 to 1, default 0.25); returns the detections (`class_name`, `confidence`, pixel `box`), counts per class, the image size, the inference time and the model version |
 
 ```bash
@@ -368,6 +370,7 @@ curl -F "file=@road.jpg" "http://localhost:8000/predict?conf=0.3"
 
 - Invalid files get 400, files above 10 MB (`MAX_UPLOAD_MB`) get 413, and requests while the model is not loaded get 503. The API stays up when the model cannot be loaded and reports why on `/health`.
 - Inference runs on CPU at 640 px, one image at a time.
+- `/metrics` needs no extra library (`src/metrics.py`). The counters live in memory and restart from 0 with the API. Quick look: `curl http://localhost:8000/metrics`. To scrape it with Prometheus, add a job with `metrics_path: /metrics` and target `api:8000`.
 - The tests use a fake detector, so they run without PyTorch (`pytest tests/test_api.py`).
 
 **With Docker:**
