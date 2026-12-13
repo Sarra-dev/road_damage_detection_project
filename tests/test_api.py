@@ -100,3 +100,29 @@ def test_exif_rotation_is_applied(client):
     r = client.post("/predict", files={"file": ("phone.jpg", buffer.getvalue(), "image/jpeg")})
     assert r.status_code == 200
     assert r.json()["image"] == {"width": 48, "height": 64}
+
+
+def test_metrics_endpoint_counts_requests_detections_and_inference_time(client):
+    client.post("/predict", files={"file": ("road.png", png_bytes(), "image/png")})
+    client.post("/predict", files={"file": ("notes.txt", b"not an image", "text/plain")})
+    r = client.get("/metrics")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    text = r.text
+    assert "rdd_model_loaded 1" in text
+    assert 'rdd_predict_requests_total{outcome="ok"} 1' in text
+    assert 'rdd_predict_requests_total{outcome="invalid_image"} 1' in text
+    assert 'rdd_detections_total{class_name="pothole"} 2' in text
+    assert 'rdd_detections_total{class_name="longitudinal_crack"} 1' in text
+    assert 'rdd_inference_seconds_bucket{le="+Inf"} 1' in text
+    assert "rdd_inference_seconds_count 1" in text
+
+
+def test_metrics_when_the_model_cannot_be_loaded():
+    def broken():
+        raise FileNotFoundError("best.pt not found")
+
+    with TestClient(create_app(broken)) as c:
+        c.post("/predict", files={"file": ("a.png", png_bytes(), "image/png")})
+        text = c.get("/metrics").text
+        assert "rdd_model_loaded 0" in text
+        assert 'rdd_predict_requests_total{outcome="model_unavailable"} 1' in text
