@@ -1,0 +1,29 @@
+# Alert rules, visible in Prometheus (http://localhost:9090/alerts)
+groups:
+  - name: road-damage-api
+    rules:
+      - alert: ApiDown
+        expr: up{job="road-damage-api"} == 0
+        for: 30s
+        annotations:
+          summary: "The API does not answer on /metrics"
+      - alert: ModelNotLoaded
+        expr: rdd_model_loaded == 0
+        for: 30s
+        annotations:
+          summary: "The API is up but the model could not be loaded (see /health)"
+      - alert: DataDrift
+        expr: rdd_drift_detected == 1
+        for: 1m
+        annotations:
+          summary: "Incoming images differ from the training set (see /drift)"
+      - alert: SlowInference
+        expr: histogram_quantile(0.95, rate(rdd_inference_seconds_bucket[5m])) > 2
+        for: 2m
+        annotations:
+          summary: "95% of the predictions take more than 2 s"
+      - alert: LowConfidence
+        expr: rdd_prediction_mean_confidence < 0.35
+        for: 2m
+        annotations:
+          summary: "Mean detection confidence dropped (possible concept drift)"

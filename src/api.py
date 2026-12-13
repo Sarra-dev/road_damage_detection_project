@@ -17,6 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from detector import load_detector
+from drift import DriftMonitor, image_stats, load_reference
 from metrics import Metrics
 
 
@@ -60,6 +61,8 @@ def create_app(loader=None) -> FastAPI:
         app.state.detector, app.state.model_info, app.state.error = None, {}, None
         app.state.lock = threading.Lock()  # one prediction at a time (the model is not thread-safe)
         app.state.metrics = Metrics()
+        app.state.drift = DriftMonitor(load_reference(), window=int(os.environ.get("DRIFT_WINDOW", "100")),
+                                       threshold=float(os.environ.get("DRIFT_THRESHOLD", "0.30")))
         try:
             app.state.detector, app.state.model_info = loader()
         except Exception as exc:  # the API stays up and reports the problem on /health
@@ -83,8 +86,14 @@ def create_app(loader=None) -> FastAPI:
     @app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
     def metrics():
         """Prometheus text format: request outcomes, detections per class, inference time."""
-        return PlainTextResponse(app.state.metrics.render(app.state.detector is not None),
+        return PlainTextResponse(app.state.metrics.render(app.state.detector is not None,
+                                                          app.state.drift.summary()),
                                  media_type="text/plain; version=0.0.4")
+
+    @app.get("/drift")
+    def drift():
+        """Data drift (image statistics vs the training set) and prediction quality over the last images."""
+        return app.state.drift.summary()
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(file: UploadFile = File(..., description="A road image (JPEG, PNG or WebP)"),
@@ -118,6 +127,10 @@ def create_app(loader=None) -> FastAPI:
             counts[d.class_name] = counts.get(d.class_name, 0) + 1
         app.state.metrics.record_request("ok")
         app.state.metrics.record_inference(elapsed_ms / 1000, counts)
+        try:  # monitoring must never break a prediction
+            app.state.drift.update(image_stats(image), [d.confidence for d in detections])
+        except Exception:  # noqa: BLE001
+            pass
         return PredictResponse(
             image=ImageInfo(width=image.width, height=image.height),
             detections=[DetectionOut(class_id=d.class_id, class_name=d.class_name, confidence=round(d.confidence, 4),

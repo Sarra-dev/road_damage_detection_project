@@ -4,3 +4,4 @@ uvicorn[standard]
 python-multipart
 pillow
 mlflow==3.17.2
+psutil
