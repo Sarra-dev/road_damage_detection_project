@@ -31,7 +31,8 @@ A YOLO object detection model locates and classifies **cracks and potholes** in 
 - ✅ **Model registry:** the selected weights are registered in MLflow (`road-damage-detector`, alias `champion`), only if the comparison accepted the run
 - ✅ **API:** FastAPI backend (`POST /predict`) that serves the `champion` model, also as a service in `docker-compose.yml`
 - ✅ **Monitoring:** Prometheus + Grafana, system metrics, data-drift and prediction-quality monitoring
-- ⏳ **Next:** deployment, orchestration
+- ✅ **Orchestration:** Prefect pipeline (data checks, validation, tests, API health) and a scheduled drift check that triggers retraining (Continuous Training)
+- ⏳ **Next:** deployment to a server, automatic retraining on a GPU worker
 
 ---
 
@@ -412,6 +413,38 @@ python scripts/send_images.py --n 60 --darken 0.25    # "night" images: brightne
 
 ---
 
+## Orchestration (Prefect)
+
+`src/pipeline.py` defines two Prefect flows. Their runs, task states, retries and logs are visible in the Prefect UI (http://127.0.0.1:4200).
+
+| Flow | Tasks | When |
+| :--- | :--- | :--- |
+| `road-damage-pipeline` | check data → validate data → drift reference → unit tests (quality gate) → API health → training (only with `--train`, on a GPU machine) | on demand |
+| `monitoring-check` | reads the API's `/drift`; if the incoming images drift, it reports that a retraining is needed, or starts it (`retrain_on_drift`) | every 10 minutes (deployment `monitoring-every-10-min`) |
+
+```bash
+pip install -r requirements-orchestration.txt
+prefect server start                                   # terminal 1: Prefect UI
+prefect config set PREFECT_API_URL=http://127.0.0.1:4200/api
+python src/pipeline.py                                 # terminal 2: one run of the pipeline
+python src/pipeline.py --simulate-failure              # a task fails twice, then succeeds (retries)
+python src/pipeline.py monitor                         # one drift check
+python src/pipeline.py serve                           # scheduled drift check every 10 minutes (keep it running)
+```
+
+**Error handling:**
+
+- **Retries** with a delay on the tasks that can fail for temporary reasons: API health (3 × 5 s), drift reference (2 × 5 s), data validation (1 × 5 s), reading `/drift` (3 × 5 s).
+- **Critical tasks** (data check, validation, unit tests) stop the flow when they fail: nothing runs on bad data or broken code.
+- **Non-critical tasks** (API health, drift reference) run with `return_state=True`: their failure is logged and the flow goes on. For example, with the API stopped, `api-health` fails after 3 retries and the flow still ends *Completed* with a warning.
+- An **`on_failure` hook** writes a clear message for every failed task.
+- **Timeouts** on the long tasks (validation, tests, training), so a blocked task cannot block the whole pipeline.
+- **Checks before risky steps:** training is refused if the validation split is missing.
+
+**Continuous Training:** the API measures drift on every image; Prometheus raises the `DataDrift` alert in real time; every 10 minutes `monitoring-check` reads the drift and decides whether a retraining is needed. Training runs on a GPU (Kaggle), so locally the flow reports "retraining needed". An immediate trigger from the Prometheus alert (Alertmanager → webhook) would be the next step.
+
+---
+
 ## CI/CD
 
 GitHub Actions workflow `.github/workflows/ci.yml`, on every push to `main` and every pull request:
@@ -446,4 +479,6 @@ The tests cover the rare-class oversampling (`data_utils.py`) and both decision 
 - **Containers:** Docker, Docker Compose
 - **CI/CD:** GitHub Actions, GitHub Container Registry, ruff, pytest
 - **API:** FastAPI, Uvicorn, Pillow
-- **Planned:** React frontend, data-drift monitoring
+- **Monitoring:** Prometheus, Grafana, data-drift checks on the incoming images
+- **Orchestration:** Prefect
+- **Planned:** deployment to a server, automatic retraining on a GPU worker
