@@ -85,3 +85,28 @@ export function imageCheckVerdict(check) {
   if (out === 1) return { level: "warn", text: "Slightly unusual image." };
   return { level: "alert", text: "Unlike the training images: the results may be less reliable." };
 }
+
+/* ---------- Model & health page ---------- */
+
+export const featureLabel = (name) => FEATURE_TEXT[name]?.label ?? name;
+
+export const formatPercent = (v) => (v === null || v === undefined ? "–" : `${Math.round(v * 100)}%`);
+
+/** [{name, label, share, drift, windowMean, referenceMean}] for the drift card (from /drift). */
+export function driftRows(drift) {
+  return Object.entries(drift?.features ?? {}).map(([name, f]) => ({
+    name,
+    label: featureLabel(name),
+    share: f.share_outside_reference,
+    drift: Boolean(f.drift),
+    windowMean: f.window_mean,
+    referenceMean: f.reference_mean,
+  }));
+}
+
+// Links to the monitoring and orchestration tools (change them with VITE_* variables if the ports differ)
+export const TOOL_LINKS = [
+  { label: "Grafana dashboard", url: import.meta.env.VITE_GRAFANA_URL ?? "http://localhost:3000" },
+  { label: "Prometheus alerts", url: import.meta.env.VITE_PROMETHEUS_URL ?? "http://localhost:9090/alerts" },
+  { label: "Prefect runs", url: import.meta.env.VITE_PREFECT_URL ?? "http://127.0.0.1:4200/runs" },
+];

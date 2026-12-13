@@ -37,3 +37,4 @@ export function predict(file, conf, signal) {
 }
 
 export const getHealth = (signal) => request("/health", { signal });
+export const getDrift = (signal) => request("/drift", { signal });

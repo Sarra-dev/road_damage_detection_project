@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import ModelHealth from "./ModelHealth.jsx";
 import { getHealth, predict } from "./api.js";
 import {
   DEFAULT_CONF,
@@ -67,6 +68,7 @@ export default function App() {
   const [minConf, setMinConf] = useState(DEFAULT_CONF);
   const [hovered, setHovered] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [page, setPage] = useState("detector");
   const abortRef = useRef(null);
   const urlRef = useRef(null);
 
@@ -147,7 +149,18 @@ export default function App() {
         <StatusPill health={health} />
       </header>
 
-      <main className="layout">
+      <nav className="tabs" aria-label="Pages">
+        <button type="button" className={page === "detector" ? "tab active" : "tab"} onClick={() => setPage("detector")}>
+          Detector
+        </button>
+        <button type="button" className={page === "health" ? "tab active" : "tab"} onClick={() => setPage("health")}>
+          Model &amp; health
+        </button>
+      </nav>
+
+      {page === "health" && <ModelHealth />}
+
+      <main className="layout" hidden={page !== "detector"}>
         <section className="stage-panel" aria-label="Image">
           {preview ? (
             <div className="stage-image">

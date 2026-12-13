@@ -102,6 +102,12 @@ describe("App", () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/predict"))).toBe(false);
   });
 
+  it("switches to the Model & health page", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Model & health" }));
+    expect(await screen.findByText("Service")).toBeInTheDocument();
+  });
+
   it("says so when the API cannot be reached", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     render(<App />);
