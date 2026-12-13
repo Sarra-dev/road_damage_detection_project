@@ -1,6 +1,8 @@
 # docker compose up -d mlflow                      -> MLflow UI on http://localhost:5000
 # docker compose --profile tools run --rm compare  -> log baseline + new run, then compare them
-# docker compose --profile api up -d api           -> API on http://localhost:8000/docs (needs a registered model)
+# docker compose --profile api up -d api           -> API on http://localhost:8001/docs (needs a registered model)
+#   with a local weights file instead of the registry: put it in ./models/best.pt and set MODEL_PATH=/app/models/best.pt
+# docker compose --profile api up -d                -> API + Prometheus (http://localhost:9090) + Grafana (http://localhost:3000)
 services:
   mlflow:
     build: .
@@ -37,11 +39,40 @@ services:
       - mlflow
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000   # the model is fetched from the registry (alias champion)
+      MODEL_PATH: ${MODEL_PATH:-}               # optional: a local best.pt instead of the registry
       GIT_PYTHON_REFRESH: quiet
     ports:
       - "8001:8000"
     volumes:
       - model-cache:/app/.model_cache
+      - ./models:/app/models:ro
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["api"]
+    depends_on:
+      - api
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: ["api"]
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/road_damage.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
 
 volumes:
   mlflow-data:

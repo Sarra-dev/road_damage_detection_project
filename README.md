@@ -30,7 +30,8 @@ A YOLO object detection model locates and classifies **cracks and potholes** in 
 - ✅ **CI/CD:** GitHub Actions (lint, unit tests, Docker build, image published to GHCR on `main`)
 - ✅ **Model registry:** the selected weights are registered in MLflow (`road-damage-detector`, alias `champion`), only if the comparison accepted the run
 - ✅ **API:** FastAPI backend (`POST /predict`) that serves the `champion` model, also as a service in `docker-compose.yml`
-- ⏳ **Next:** React frontend, deployment, data-drift monitoring
+- ✅ **Monitoring:** Prometheus + Grafana, system metrics, data-drift and prediction-quality monitoring
+- ⏳ **Next:** deployment, orchestration
 
 ---
 
@@ -383,6 +384,31 @@ docker compose --profile tools run --rm compare sh -c "sh scripts/run_comparison
 docker compose up -d api          # restart it with `docker compose restart api` if the model was registered after it started
 curl http://localhost:8000/health
 ```
+
+---
+
+## Monitoring (Prometheus + Grafana, data drift)
+
+The API exposes three kinds of metrics on `/metrics` (Prometheus format); `GET /drift` gives the drift state as JSON.
+
+| Level | Metrics |
+| :--- | :--- |
+| Service | model loaded, uptime, `/predict` calls by outcome (ok, invalid image, too large, model unavailable) |
+| System / performance | inference-time histogram (p50, p95), CPU and RAM of the API process and of the container |
+| Model | detections per class, mean detection confidence, share of images with no detection, data drift on brightness, contrast and sharpness of the incoming images |
+
+**Data drift rule.** `src/drift_reference.py` computes the 5th and 95th percentiles of each image feature on 600 training images (`configs/drift_reference.json`). About 10% of normal images fall outside that range. Over the last 100 images (`DRIFT_WINDOW`), if more than 30% (`DRIFT_THRESHOLD`) are outside, the feature is flagged as drifting (after at least 20 images). A drop of the mean confidence or a rise of images with no detection signals concept drift / a weaker model, since no labels exist in production.
+
+```bash
+python src/drift_reference.py                         # once, needs the data (dvc pull)
+MODEL_PATH=/app/models/best.pt docker compose --profile api up -d --build   # weights in ./models/best.pt
+python scripts/send_images.py --n 60                  # normal traffic: no drift
+python scripts/send_images.py --n 60 --darken 0.25    # "night" images: brightness drift
+```
+
+- Grafana: http://localhost:3000 (dashboard *Road damage API: monitoring*, provisioned automatically)
+- Prometheus: http://localhost:9090, alert rules in `monitoring/alerts.yml` (API down, model not loaded, data drift, slow inference, low confidence)
+- Without `MODEL_PATH`, the API takes the `champion` model from the MLflow registry.
 
 ---
 
