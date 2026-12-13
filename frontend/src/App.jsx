@@ -9,6 +9,8 @@ import {
   countByClass,
   filterDetections,
   formatConfidence,
+  imageCheckRows,
+  imageCheckVerdict,
   labelAnchor,
   validateFile,
 } from "./lib.js";
@@ -25,6 +27,28 @@ function StatusPill({ health }) {
       <span className="dot" aria-hidden="true" />
       {text}
     </span>
+  );
+}
+
+// This image compared with the training images (brightness, contrast, sharpness)
+function ImageCheck({ check }) {
+  const verdict = imageCheckVerdict(check);
+  return (
+    <div className="card">
+      <h2>Image check</h2>
+      <p className={`verdict verdict-${verdict.level}`}>{verdict.text}</p>
+      <ul className="check-list">
+        {imageCheckRows(check).map((row) => (
+          <li key={row.name}>
+            <span className={`check-icon check-${row.status}`} aria-hidden="true">
+              {row.status === "ok" ? "✓" : "!"}
+            </span>
+            <span className="grow">{row.label}</span>
+            <span className={row.status === "ok" ? "muted" : "check-text-out"}>{row.text}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -241,6 +265,8 @@ export default function App() {
               </>
             )}
           </div>
+
+          {result?.image_check?.reference_loaded && <ImageCheck check={result.image_check} />}
 
           {result && (
             <div className="card">

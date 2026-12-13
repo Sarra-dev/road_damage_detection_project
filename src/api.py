@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from detector import load_detector
-from drift import DriftMonitor, image_stats, load_reference
+from drift import DriftMonitor, check_image, image_stats, load_reference
 from metrics import Metrics
 
 
@@ -46,6 +46,7 @@ class PredictResponse(BaseModel):
     counts: dict[str, int]
     inference_ms: float
     model: dict
+    image_check: dict | None = None  # this image vs the training range (brightness, contrast, sharpness)
 
 
 def max_upload_bytes() -> int:
@@ -127,15 +128,18 @@ def create_app(loader=None) -> FastAPI:
             counts[d.class_name] = counts.get(d.class_name, 0) + 1
         app.state.metrics.record_request("ok")
         app.state.metrics.record_inference(elapsed_ms / 1000, counts)
+        image_check = None
         try:  # monitoring must never break a prediction
-            app.state.drift.update(image_stats(image), [d.confidence for d in detections])
+            stats = image_stats(image)
+            image_check = check_image(stats, app.state.drift.reference)
+            app.state.drift.update(stats, [d.confidence for d in detections])
         except Exception:  # noqa: BLE001
             pass
         return PredictResponse(
             image=ImageInfo(width=image.width, height=image.height),
             detections=[DetectionOut(class_id=d.class_id, class_name=d.class_name, confidence=round(d.confidence, 4),
                                      box=Box(x1=d.box[0], y1=d.box[1], x2=d.box[2], y2=d.box[3])) for d in detections],
-            counts=counts, inference_ms=round(elapsed_ms, 1), model=app.state.model_info)
+            counts=counts, inference_ms=round(elapsed_ms, 1), model=app.state.model_info, image_check=image_check)
 
     return app
 

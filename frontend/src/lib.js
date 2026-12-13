@@ -61,3 +61,27 @@ export function apiErrorMessage(status, detail) {
   if (status === 502 || status === 504) return "The API is not reachable right now.";
   return text || `Unexpected error (${status}).`;
 }
+
+/* ---------- Image check: this image vs the training range (from /predict -> image_check) ---------- */
+
+const FEATURE_TEXT = {
+  brightness: { label: "Brightness", low: "too dark", high: "too bright" },
+  contrast: { label: "Contrast", low: "low contrast (fog, rain?)", high: "very high contrast" },
+  sharpness: { label: "Sharpness", low: "blurry", high: "unusually sharp" },
+};
+
+/** [{name, label, status, text}] in a fixed order, for the rows of the card. */
+export function imageCheckRows(check) {
+  return Object.entries(check?.features ?? {}).map(([name, f]) => {
+    const info = FEATURE_TEXT[name] ?? { label: name, low: "below the usual range", high: "above the usual range" };
+    return { name, label: info.label, status: f.status, text: f.status === "ok" ? "in range" : info[f.status] };
+  });
+}
+
+/** Overall verdict: ok (0 feature out of range), warn (1), alert (2 or more). */
+export function imageCheckVerdict(check) {
+  const out = check?.out_of_range ?? 0;
+  if (out === 0) return { level: "ok", text: "Looks like the training images." };
+  if (out === 1) return { level: "warn", text: "Slightly unusual image." };
+  return { level: "alert", text: "Unlike the training images: the results may be less reliable." };
+}

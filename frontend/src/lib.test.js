@@ -6,6 +6,8 @@ import {
   countByClass,
   filterDetections,
   formatConfidence,
+  imageCheckRows,
+  imageCheckVerdict,
   labelAnchor,
   validateFile,
 } from "./lib.js";
@@ -71,5 +73,24 @@ describe("misc", () => {
     expect(apiErrorMessage(400, "The file is not a valid image.")).toBe("The file is not a valid image.");
     expect(apiErrorMessage(503, "Model not loaded: x")).toMatch(/not loaded/);
     expect(apiErrorMessage(500)).toMatch(/Unexpected error \(500\)/);
+  });
+});
+
+describe("image check", () => {
+  const check = (statuses) => ({
+    reference_loaded: true,
+    out_of_range: Object.values(statuses).filter((s) => s !== "ok").length,
+    features: Object.fromEntries(Object.entries(statuses).map(([k, status]) => [k, { status }])),
+  });
+
+  it("explains each feature in plain words", () => {
+    const rows = imageCheckRows(check({ brightness: "low", contrast: "ok", sharpness: "low" }));
+    expect(rows.map((r) => r.text)).toEqual(["too dark", "in range", "blurry"]);
+  });
+
+  it("gives a verdict from the number of features out of range", () => {
+    expect(imageCheckVerdict(check({ brightness: "ok", contrast: "ok", sharpness: "ok" })).level).toBe("ok");
+    expect(imageCheckVerdict(check({ brightness: "low", contrast: "ok", sharpness: "ok" })).level).toBe("warn");
+    expect(imageCheckVerdict(check({ brightness: "low", contrast: "ok", sharpness: "low" })).level).toBe("alert");
   });
 });

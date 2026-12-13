@@ -107,3 +107,19 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .details { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; margin: 0; font-size: 0.9rem; }
 .details dt { color: var(--muted); }
 .details dd { margin: 0; text-align: right; word-break: break-word; }
+
+/* Image check card */
+.verdict { margin: 0 0 0.5rem; padding: 0.4rem 0.6rem; border-radius: 8px; font-size: 0.9rem; }
+.verdict-ok { background: color-mix(in srgb, #16a34a 14%, transparent); }
+.verdict-warn { background: color-mix(in srgb, #d97706 16%, transparent); }
+.verdict-alert { background: var(--error-bg); color: var(--error-text); }
+.check-list { list-style: none; margin: 0; padding: 0; font-size: 0.9rem; }
+.check-list li { display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0; }
+.check-icon {
+  display: inline-grid; place-items: center; width: 1.2rem; height: 1.2rem; border-radius: 50%;
+  font-size: 0.75rem; font-weight: 700; color: #fff; flex: none;
+}
+.check-ok { background: #16a34a; }
+.check-low, .check-high { background: #d97706; }
+.check-text-out { color: #b45309; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .check-text-out { color: #fbbf24; } }

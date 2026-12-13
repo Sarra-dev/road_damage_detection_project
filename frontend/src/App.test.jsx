@@ -16,6 +16,16 @@ const prediction = {
   counts: { pothole: 1, longitudinal_crack: 1, transverse_crack: 1 },
   inference_ms: 123.4,
   model,
+  image_check: {
+    reference_loaded: true,
+    out_of_range: 2,
+    unusual: true,
+    features: {
+      brightness: { value: 30, p05: 99, p95: 158, status: "low" },
+      contrast: { value: 60, p05: 40, p95: 86, status: "ok" },
+      sharpness: { value: 3, p05: 7, p95: 40, status: "low" },
+    },
+  },
 };
 
 const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -65,6 +75,15 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText(/Minimum confidence/), { target: { value: "0.05" } });
     expect(screen.getByText("3 detections")).toBeInTheDocument();
     expect(screen.getByText("Test mAP50")).toBeInTheDocument();
+  });
+
+  it("compares the image with the training images", async () => {
+    render(<App />);
+    choose(png());
+    expect(await screen.findByText("Image check")).toBeInTheDocument();
+    expect(screen.getByText(/Unlike the training images/)).toBeInTheDocument();
+    expect(screen.getByText("too dark")).toBeInTheDocument();
+    expect(screen.getByText("blurry")).toBeInTheDocument();
   });
 
   it("shows the message of the API when the image is rejected", async () => {

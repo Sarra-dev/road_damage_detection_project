@@ -40,6 +40,26 @@ def load_reference(path: str | Path | None = None) -> dict | None:
     return json.loads(path.read_text())
 
 
+def check_image(stats: dict[str, float], reference: dict | None) -> dict:
+    """Compare ONE image with the training range [p05, p95] of each feature (shown to the user next to the result).
+
+    About 10% of normal images are outside the range of a given feature, so one feature out of range is common;
+    two or more is a real sign that the image does not look like the training data.
+    """
+    if not reference:
+        return {"reference_loaded": False, "out_of_range": 0, "unusual": False, "features": {}}
+    features = {}
+    for f in FEATURES:
+        ref = reference["features"].get(f)
+        if ref is None:
+            continue
+        value = stats[f]
+        status = "low" if value < ref["p05"] else "high" if value > ref["p95"] else "ok"
+        features[f] = {"value": round(value, 2), "p05": ref["p05"], "p95": ref["p95"], "status": status}
+    out = sum(v["status"] != "ok" for v in features.values())
+    return {"reference_loaded": True, "out_of_range": out, "unusual": out >= 2, "features": features}
+
+
 class DriftMonitor:
     def __init__(self, reference: dict | None, window: int = 100, threshold: float = 0.30):
         self.reference = reference
