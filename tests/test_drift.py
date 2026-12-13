@@ -30,7 +30,7 @@ def test_no_drift_when_images_look_like_the_training_set():
         m.update(stats(120.0), [0.8])
     s = m.summary()
     assert not s["drift_detected"] and s["features"]["brightness"]["share_outside_reference"] == 0
-    assert s["mean_confidence"] == 0.8 and s["share_no_detection"] == 0
+    assert abs(s["mean_confidence"] - 0.8) < 1e-9 and s["share_no_detection"] == 0
 
 
 def test_drift_when_images_are_much_darker():
