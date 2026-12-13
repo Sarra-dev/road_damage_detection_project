@@ -38,3 +38,8 @@ export function predict(file, conf, signal) {
 
 export const getHealth = (signal) => request("/health", { signal });
 export const getDrift = (signal) => request("/drift", { signal });
+
+export const sendFeedback = (body) =>
+  request("/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+export const getFeedbackSummary = (signal) => request("/feedback/summary", { signal });

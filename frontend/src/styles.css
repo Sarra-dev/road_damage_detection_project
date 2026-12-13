@@ -147,3 +147,18 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .links { margin: 0 0 0.8rem; padding-left: 1.1rem; }
 .links a { color: var(--accent); }
 .button.secondary { border: 1px solid var(--border); background: none; color: var(--text); font: inherit; font-weight: 600; }
+
+/* Feedback */
+.fb { display: inline-flex; gap: 0.25rem; margin-left: 0.4rem; }
+.fb-btn {
+  width: 1.6rem; height: 1.6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card);
+  color: var(--text); font: inherit; font-size: 0.8rem; cursor: pointer; padding: 0;
+}
+.fb-btn:hover { border-color: var(--accent); }
+.fb-given { margin-left: 0.4rem; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+.fb-correct { color: #15803d; }
+.fb-wrong { color: #b91c1c; }
+.missed { margin-top: 0.8rem; border-top: 1px solid var(--border); padding-top: 0.5rem; }
+.missed-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.chip-button { background: var(--card); color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer; }
+.chip-button:hover { border-color: var(--accent); }

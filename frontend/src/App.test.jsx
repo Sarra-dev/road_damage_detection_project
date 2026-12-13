@@ -16,6 +16,7 @@ const prediction = {
   counts: { pothole: 1, longitudinal_crack: 1, transverse_crack: 1 },
   inference_ms: 123.4,
   model,
+  prediction_id: "abc123",
   image_check: {
     reference_loaded: true,
     out_of_range: 2,
@@ -65,7 +66,8 @@ describe("App", () => {
     // default slider = 25%: pothole (90%) and longitudinal crack (30%) are shown, transverse (10%) is not
     expect(await screen.findByText("2 detections")).toBeInTheDocument();
     expect(screen.getAllByText("Pothole 90%").length).toBeGreaterThan(0);
-    expect(screen.queryByText(/Transverse crack/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Transverse crack 10%")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Transverse crack: correct" })).not.toBeInTheDocument();
     const predictCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/predict"));
     expect(String(predictCall[0])).toContain("conf=0.05");
 
@@ -100,6 +102,24 @@ describe("App", () => {
     choose(new File(["hello"], "notes.txt", { type: "text/plain" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("image file");
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/predict"))).toBe(false);
+  });
+
+  it("sends feedback on a detection and on a missed damage", async () => {
+    render(<App />);
+    choose(png());
+    await screen.findByText("2 detections");
+    fireEvent.click(screen.getByRole("button", { name: "Pothole: correct" }));
+    expect(await screen.findByText("✓ correct")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+ Transverse crack" }));
+    expect(await screen.findByText("Transverse crack: reported ✓")).toBeInTheDocument();
+
+    const bodies = fetchMock.mock.calls
+      .filter(([url]) => String(url).includes("/feedback"))
+      .map(([, options]) => JSON.parse(options.body));
+    expect(bodies).toEqual([
+      { prediction_id: "abc123", verdict: "correct", detection_index: 0 },
+      { prediction_id: "abc123", verdict: "missed", class_name: "transverse_crack" },
+    ]);
   });
 
   it("switches to the Model & health page", async () => {

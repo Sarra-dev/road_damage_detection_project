@@ -46,6 +46,7 @@ services:
     volumes:
       - model-cache:/app/.model_cache
       - ./models:/app/models:ro
+      - feedback-data:/app/feedback               # user feedback (SQLite), kept when the container is rebuilt
     restart: unless-stopped
 
   prometheus:
@@ -77,3 +78,4 @@ services:
 volumes:
   mlflow-data:
   model-cache:
+  feedback-data:

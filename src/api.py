@@ -9,7 +9,10 @@ import io
 import os
 import threading
 import time
+import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse
@@ -18,6 +21,7 @@ from pydantic import BaseModel
 
 from detector import load_detector
 from drift import DriftMonitor, check_image, image_stats, load_reference
+from feedback import FeedbackStore
 from metrics import Metrics
 
 
@@ -47,6 +51,29 @@ class PredictResponse(BaseModel):
     inference_ms: float
     model: dict
     image_check: dict | None = None  # this image vs the training range (brightness, contrast, sharpness)
+    prediction_id: str = ""          # used to send feedback on this prediction
+
+
+class FeedbackIn(BaseModel):
+    prediction_id: str
+    verdict: Literal["correct", "wrong", "missed"]
+    detection_index: int | None = None  # for correct / wrong: which detection of the prediction
+    class_name: str | None = None       # for missed: which class was not detected
+
+
+CLASS_NAMES = ("longitudinal_crack", "transverse_crack", "alligator_crack", "pothole")
+RECENT_PREDICTIONS = 500  # predictions kept in memory so that feedback can refer to them
+
+
+def feedback_metrics(summary: dict) -> str:
+    """User feedback in the Prometheus format (appended to /metrics)."""
+    lines = ["# HELP rdd_feedback_total User feedback on the predictions, by verdict.",
+             "# TYPE rdd_feedback_total counter"]
+    lines += [f'rdd_feedback_total{{verdict="{v}"}} {n}' for v, n in summary["counts"].items()]
+    if summary["precision"] is not None:
+        lines += ["# HELP rdd_feedback_precision Share of judged detections that users marked as correct.",
+                  "# TYPE rdd_feedback_precision gauge", f"rdd_feedback_precision {summary['precision']:.4f}"]
+    return "\n".join(lines) + "\n"
 
 
 def max_upload_bytes() -> int:
@@ -62,6 +89,8 @@ def create_app(loader=None) -> FastAPI:
         app.state.detector, app.state.model_info, app.state.error = None, {}, None
         app.state.lock = threading.Lock()  # one prediction at a time (the model is not thread-safe)
         app.state.metrics = Metrics()
+        app.state.feedback = FeedbackStore()
+        app.state.recent = OrderedDict()  # prediction_id -> detections (the last RECENT_PREDICTIONS)
         app.state.drift = DriftMonitor(load_reference(), window=int(os.environ.get("DRIFT_WINDOW", "100")),
                                        threshold=float(os.environ.get("DRIFT_THRESHOLD", "0.30")))
         try:
@@ -87,14 +116,38 @@ def create_app(loader=None) -> FastAPI:
     @app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
     def metrics():
         """Prometheus text format: request outcomes, detections per class, inference time."""
-        return PlainTextResponse(app.state.metrics.render(app.state.detector is not None,
-                                                          app.state.drift.summary()),
-                                 media_type="text/plain; version=0.0.4")
+        text = app.state.metrics.render(app.state.detector is not None, app.state.drift.summary())
+        text += feedback_metrics(app.state.feedback.summary())
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4")
 
     @app.get("/drift")
     def drift():
         """Data drift (image statistics vs the training set) and prediction quality over the last images."""
         return app.state.drift.summary()
+
+    @app.post("/feedback", status_code=201)
+    def feedback(body: FeedbackIn):
+        """The user confirms or rejects a detection, or reports a missed damage."""
+        detections = app.state.recent.get(body.prediction_id)
+        if detections is None:
+            raise HTTPException(404, "Unknown or too old prediction_id.")
+        if body.verdict == "missed":
+            if body.class_name not in CLASS_NAMES:
+                raise HTTPException(422, f"class_name must be one of {list(CLASS_NAMES)}")
+            class_name, confidence = body.class_name, None
+        else:
+            if body.detection_index is None or not 0 <= body.detection_index < len(detections):
+                raise HTTPException(422, "detection_index must point to a detection of this prediction.")
+            d = detections[body.detection_index]
+            class_name, confidence = d.class_name, d.confidence
+        model = str(app.state.model_info.get("version") or app.state.model_info.get("path") or "")
+        app.state.feedback.add(body.prediction_id, body.verdict, class_name, confidence, model)
+        return {"status": "saved"}
+
+    @app.get("/feedback/summary")
+    def feedback_summary():
+        """Counts per verdict, estimated precision (correct / (correct + wrong)) and per-class counts."""
+        return app.state.feedback.summary()
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(file: UploadFile = File(..., description="A road image (JPEG, PNG or WebP)"),
@@ -135,7 +188,12 @@ def create_app(loader=None) -> FastAPI:
             app.state.drift.update(stats, [d.confidence for d in detections])
         except Exception:  # noqa: BLE001
             pass
+        prediction_id = uuid.uuid4().hex
+        app.state.recent[prediction_id] = detections
+        while len(app.state.recent) > RECENT_PREDICTIONS:
+            app.state.recent.popitem(last=False)
         return PredictResponse(
+            prediction_id=prediction_id,
             image=ImageInfo(width=image.width, height=image.height),
             detections=[DetectionOut(class_id=d.class_id, class_name=d.class_name, confidence=round(d.confidence, 4),
                                      box=Box(x1=d.box[0], y1=d.box[1], x2=d.box[2], y2=d.box[3])) for d in detections],

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { getDrift, getHealth } from "./api.js";
+import { getDrift, getFeedbackSummary, getHealth } from "./api.js";
 import { TOOL_LINKS, driftRows, formatPercent } from "./lib.js";
 
 const REFRESH_MS = 10000;
@@ -15,13 +15,15 @@ function modelText(model) {
 export default function ModelHealth() {
   const [health, setHealth] = useState(null);
   const [drift, setDrift] = useState(null);
+  const [feedback, setFeedback] = useState(null);
   const [error, setError] = useState(null);
 
   const load = useCallback(async () => {
     try {
-      const [h, d] = await Promise.all([getHealth(), getDrift()]);
+      const [h, d, f] = await Promise.all([getHealth(), getDrift(), getFeedbackSummary().catch(() => null)]);
       setHealth(h);
       setDrift(d);
+      setFeedback(f);
       setError(null);
     } catch (e) {
       setError(e.message);
@@ -98,6 +100,27 @@ export default function ModelHealth() {
           <dd>{formatPercent(drift.share_no_detection)}</dd>
         </dl>
         <p className="hint">No labels in production: a drop in confidence or more images with no detection is a sign the model struggles.</p>
+      </div>
+
+      <div className="card">
+        <h2>User feedback</h2>
+        {!feedback || feedback.total === 0 ? (
+          <p className="muted">No feedback yet. Use ✓ / ✗ next to the detections on the Detector page.</p>
+        ) : (
+          <>
+            <dl className="details">
+              <dt>Estimated precision</dt>
+              <dd>{formatPercent(feedback.precision)}</dd>
+              <dt>Correct</dt>
+              <dd>{feedback.counts.correct}</dd>
+              <dt>Wrong</dt>
+              <dd>{feedback.counts.wrong}</dd>
+              <dt>Missed damages</dt>
+              <dd>{feedback.counts.missed}</dd>
+            </dl>
+            <p className="hint">Real labels from users: precision = correct / (correct + wrong).</p>
+          </>
+        )}
       </div>
 
       <div className="card">

@@ -18,10 +18,18 @@ const drift = {
     sharpness: { window_mean: 10, reference_mean: 18.3, share_outside_reference: 0.2, drift: false },
   },
 };
+const feedback = { total: 5, counts: { correct: 3, wrong: 1, missed: 1 }, precision: 0.75, per_class: {} };
 const reply = (body) => ({ ok: true, status: 200, json: async () => body });
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn(async (url) => reply(String(url).includes("/drift") ? drift : health)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url) => {
+      if (String(url).includes("/drift")) return reply(drift);
+      if (String(url).includes("/feedback")) return reply(feedback);
+      return reply(health);
+    }),
+  );
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -34,11 +42,13 @@ describe("ModelHealth", () => {
     expect(screen.getByText("45%")).toBeInTheDocument(); // mean confidence
     expect(screen.getByText("67%")).toBeInTheDocument(); // images with no detection
     expect(screen.getByText(/Grafana dashboard/)).toHaveAttribute("href", "http://localhost:3000");
+    expect(screen.getByText("Estimated precision")).toBeInTheDocument();
+    expect(screen.getByText("75%")).toBeInTheDocument(); // estimated precision
   });
 
   it("says when there is no drift", async () => {
     fetch.mockImplementation(async (url) =>
-      reply(String(url).includes("/drift") ? { ...drift, drift_detected: false } : health),
+      reply(String(url).includes("/drift") ? { ...drift, drift_detected: false } : String(url).includes("/feedback") ? feedback : health),
     );
     render(<ModelHealth />);
     expect(await screen.findByText("No drift detected.")).toBeInTheDocument();

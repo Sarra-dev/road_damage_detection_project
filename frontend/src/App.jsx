@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import ModelHealth from "./ModelHealth.jsx";
-import { getHealth, predict } from "./api.js";
+import { getHealth, predict, sendFeedback } from "./api.js";
 import {
+  CLASS_INFO,
   DEFAULT_CONF,
   MIN_CONF,
   boxStyle,
@@ -27,6 +28,21 @@ function StatusPill({ health }) {
     <span className={`pill pill-${health.state}`} role="status">
       <span className="dot" aria-hidden="true" />
       {text}
+    </span>
+  );
+}
+
+// ✓ / ✗ next to a detection; once given, the answer is shown instead of the buttons
+function FeedbackButtons({ given, label, onGive }) {
+  if (given) return <span className={`fb-given fb-${given}`}>{given === "correct" ? "✓ correct" : "✗ wrong"}</span>;
+  return (
+    <span className="fb">
+      <button type="button" className="fb-btn" onClick={() => onGive("correct")} aria-label={`${label}: correct`}>
+        ✓
+      </button>
+      <button type="button" className="fb-btn" onClick={() => onGive("wrong")} aria-label={`${label}: wrong`}>
+        ✗
+      </button>
     </span>
   );
 }
@@ -69,6 +85,8 @@ export default function App() {
   const [hovered, setHovered] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [page, setPage] = useState("detector");
+  const [feedback, setFeedback] = useState({}); // key -> "correct" | "wrong" | "missed" (for the current result)
+  const [feedbackError, setFeedbackError] = useState(null);
   const abortRef = useRef(null);
   const urlRef = useRef(null);
 
@@ -106,6 +124,8 @@ export default function App() {
       setError(null);
       setResult(null);
       setHovered(null);
+      setFeedback({});
+      setFeedbackError(null);
       setLoading(true);
       try {
         // ask for everything above MIN_CONF once; the slider then filters in the browser
@@ -133,6 +153,17 @@ export default function App() {
     setDragging(false);
     const file = event.dataTransfer.files?.[0];
     if (file) analyze(file);
+  };
+
+  // key: "d<index in result.detections>" for a detection, "m<class>" for a missed damage
+  const giveFeedback = async (key, body) => {
+    try {
+      await sendFeedback({ prediction_id: result.prediction_id, ...body });
+      setFeedback((f) => ({ ...f, [key]: body.verdict }));
+      setFeedbackError(null);
+    } catch (e) {
+      setFeedbackError(e.message);
+    }
   };
 
   const visible = useMemo(() => (result ? filterDetections(result.detections, minConf) : []), [result, minConf]);
@@ -272,10 +303,46 @@ export default function App() {
                       <span className="swatch" style={{ background: classInfo(d.class_name).color }} aria-hidden="true" />
                       <span className="grow">{classInfo(d.class_name).label}</span>
                       <span>{formatConfidence(d.confidence)}</span>
+                      <FeedbackButtons
+                        given={feedback[`d${result.detections.indexOf(d)}`]}
+                        label={classInfo(d.class_name).label}
+                        onGive={(verdict) =>
+                          giveFeedback(`d${result.detections.indexOf(d)}`, {
+                            verdict,
+                            detection_index: result.detections.indexOf(d),
+                          })
+                        }
+                      />
                     </li>
                   ))}
                 </ol>
               </>
+            )}
+            {result?.prediction_id && (
+              <div className="missed">
+                <p className="hint">Missed something? Tell us which damage:</p>
+                <div className="missed-buttons">
+                  {Object.entries(CLASS_INFO).map(([name, info]) =>
+                    feedback[`m${name}`] ? (
+                      <span key={name} className="chip">{info.label}: reported ✓</span>
+                    ) : (
+                      <button
+                        key={name}
+                        type="button"
+                        className="chip chip-button"
+                        onClick={() => giveFeedback(`m${name}`, { verdict: "missed", class_name: name })}
+                      >
+                        + {info.label}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            )}
+            {feedbackError && (
+              <p className="error" role="alert">
+                {feedbackError}
+              </p>
             )}
           </div>
 
